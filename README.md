@@ -37,6 +37,8 @@ the middle of a flip is not.
 ## Wallets and network fees
 
 - **Test wallet:** a key stored in the browser. No sign-up, play money only.
+- **Your own wallet:** a browser extension, or the browser inside a wallet app.
+  The game checks the network before every step and only sends on Base Sepolia.
 - **Coinbase Smart Wallet:** signs in with a passkey through the Base Account
   SDK, and combines all the steps of a stake into one approval.
 
@@ -66,6 +68,6 @@ This is a prototype, and changing the network is not enough. At minimum:
 - Get legal advice. Taking real stakes on a coin flip is gambling in most
   places, and running the site or contract can need a licence.
 - Get the contract audited.
-- Drop the browser test wallet and the unlimited token approval.
+- Drop the browser test wallet and approve only the stake.
 - Pay out by letting the winner withdraw. USDC can block an address, and a
   blocked winner's pot would be stuck in this version.

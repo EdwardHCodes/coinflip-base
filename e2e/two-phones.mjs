@@ -125,6 +125,37 @@ try {
   await ann.sees('You won the $2');
   assert.equal(await money(ann), totals[0] + 1);
   console.log('silent starter forfeited');
+  // Cat plays from her own wallet, which starts out on Ethereum mainnet.
+  const cat = await phone('cat');
+  await cat.addInitScript((url) => {
+    let chain = '0x1';
+    window.sent = [];
+    window.ethereum = {
+      async request({ method, params = [] }) {
+        if (method === 'eth_chainId') return chain;
+        if (method === 'wallet_switchEthereumChain') { chain = params[0].chainId; return null; }
+        if (method === 'eth_requestAccounts') method = 'eth_accounts';
+        if (method === 'eth_sendTransaction') window.sent.push(chain);
+        const r = await (await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })).json();
+        if (r.error) throw new Error(r.error.message);
+        return r.result;
+      },
+    };
+  }, RPC);
+  await cat.goto(site);
+  await cat.tap2('Use my own wallet');
+  await cat.sees('Your wallet');
+  await cat.tap2('Start a flip');
+  await ben.goto(await readQr(cat));
+  await ben.reload();
+  await ben.tap2('Join for $1');
+  await cat.tap2('Flip the coin');
+  await Promise.all([cat.sees(over), ben.sees(over)]);
+  assert.deepEqual(await cat.evaluate(() => window.sent), Array(4).fill('0x7a69'), 'only ever sends on the test chain');
+  await cat.tap2('Play again');
+  await cat.tap2('Change wallet');
+  await cat.sees('Play with a test wallet');
+  console.log('own wallet played');
   console.log('PASS');
 } catch (error) {
   for (const c of browser?.contexts() ?? []) for (const page of c.pages()) console.log('SCREEN:', await page.locator('main').innerText());

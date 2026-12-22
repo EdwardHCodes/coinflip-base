@@ -3,7 +3,7 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { chain, chainId, game, gameAbi, local, pub, readToken, STAKE, token, tokenAbi, transport } from './chain.js';
 import { load, save } from './store.js';
 
-const MAX = 2n ** 256n - 1n;
+const ALLOWANCE = 20n * STAKE;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Gas limits are fixed instead of estimated: public RPC nodes can lag a block
@@ -34,11 +34,64 @@ function testAccount() {
   return privateKeyToAccount(key);
 }
 
+// ---------- the player's own wallet (browser extension or wallet app) ----------
+
+const announced = new Map();
+window.addEventListener('eip6963:announceProvider', ({ detail }) => announced.set(detail.info.rdns, detail));
+window.dispatchEvent(new Event('eip6963:requestProvider'));
+
+/** Wallets this browser offers, as [{ id, name }]. */
+export function ownWallets() {
+  if (announced.size) return [...announced.values()].map(({ info }) => ({ id: info.rdns, name: info.name }));
+  return window.ethereum ? [{ id: 'injected', name: 'My wallet' }] : [];
+}
+
+async function own(id = load('ownWallet')) {
+  // Wallets can take a moment to appear after the page loads.
+  for (let i = 0; i < 20; i++) {
+    const provider = announced.get(id)?.provider ?? (id === 'injected' ? window.ethereum : undefined);
+    if (provider) return provider;
+    await wait(100);
+  }
+  throw new Error('Your wallet is not available in this browser. Open the game where you connected it.');
+}
+
+/** Never lets a transaction through on any other network, such as real Base. */
+async function requireTestnet(provider) {
+  const want = numberToHex(chainId);
+  const on = async () => Number(await provider.request({ method: 'eth_chainId' })) === chainId;
+  if (await on()) return;
+  try {
+    await provider.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: want }] });
+  } catch (error) {
+    if (error.code === 4001) throw new Error(`This game only runs on ${chain.name}. Approve the network switch to play.`);
+    await provider.request({
+      method: 'wallet_addEthereumChain',
+      params: [{
+        chainId: want,
+        chainName: chain.name,
+        nativeCurrency: chain.nativeCurrency,
+        rpcUrls: chain.rpcUrls.default.http,
+        blockExplorerUrls: chain.blockExplorers ? [chain.blockExplorers.default.url] : undefined,
+      }],
+    });
+    if (!await on()) await provider.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: want }] });
+  }
+  if (!await on()) throw new Error(`Switch your wallet to ${chain.name}, then try again.`);
+}
+
 /** Fetches the smart wallet code early, so the pop-up opens straight from a tap. */
 export const preloadSmart = () => smart().catch(() => {});
 
-/** Call from a tap: the smart wallet opens a pop-up. */
-export async function connect(which) {
+/** Call from a tap: wallets open a pop-up. `id` picks one of ownWallets(). */
+export async function connect(which, id) {
+  if (which === 'own') {
+    const provider = await own(id);
+    const [address] = await provider.request({ method: 'eth_requestAccounts' });
+    await requireTestnet(provider);
+    save('ownWallet', id);
+    save('ownAddress', address);
+  }
   if (which === 'smart') {
     const provider = await smart();
     const [address] = await provider.request({ method: 'eth_requestAccounts' });
@@ -50,6 +103,7 @@ export async function connect(which) {
 
 export function address() {
   if (kind() === 'smart') return load('smartAddress');
+  if (kind() === 'own') return load('ownAddress');
   return kind() === 'test' ? testAccount().address : null;
 }
 
@@ -76,15 +130,35 @@ export async function stakeSetup() {
   const [balance, allowance] = await Promise.all([readToken('balanceOf', [me]), readToken('allowance', [me, game])]);
   const calls = [];
   if (balance < STAKE) calls.push(call.token('faucet'));
-  // PlayDollar is worthless, so one unlimited approval saves a step per flip.
-  // With real money, approve only the stake.
-  if (allowance < STAKE) calls.push(call.token('approve', [game, MAX]));
+  // Covers 20 flips, so most of them need one step fewer.
+  if (allowance < STAKE) calls.push(call.token('approve', [game, ALLOWANCE]));
   return calls;
 }
 
 /** Sends calls in order and returns the logs of the last one's transaction. */
 export async function send(calls) {
-  return kind() === 'smart' ? sendSmart(calls) : sendTest(calls);
+  if (kind() === 'smart') return sendSmart(calls);
+  return kind() === 'own' ? sendOwn(calls) : sendTest(calls);
+}
+
+const rejected = () => new Error('The network rejected that step. Please try again.');
+
+async function sendOwn(calls) {
+  const provider = await own();
+  const from = address();
+  let receipt;
+  for (const c of calls) {
+    const [active] = await provider.request({ method: 'eth_requestAccounts' });
+    if (active?.toLowerCase() !== from.toLowerCase()) throw new Error(`Switch your wallet back to the account ${from}, then try again.`);
+    await requireTestnet(provider);
+    const hash = await provider.request({
+      method: 'eth_sendTransaction',
+      params: [{ from, to: c.to, data: c.data, value: numberToHex(c.value), gas: numberToHex(c.gas), chainId: numberToHex(chainId) }],
+    });
+    receipt = await pub.waitForTransactionReceipt({ hash });
+    if (receipt.status !== 'success') throw rejected();
+  }
+  return receipt.logs;
 }
 
 async function sendTest(calls) {
@@ -95,7 +169,7 @@ async function sendTest(calls) {
   for (const c of calls) {
     const hash = await wallet.sendTransaction({ ...c, nonce: nonce++ });
     receipt = await pub.waitForTransactionReceipt({ hash });
-    if (receipt.status !== 'success') throw new Error('The network rejected that step. Please try again.');
+    if (receipt.status !== 'success') throw rejected();
   }
   return receipt.logs;
 }
@@ -116,7 +190,7 @@ async function sendSmart(calls) {
   for (let i = 0; i < 90; i++) {
     const s = await provider.request({ method: 'wallet_getCallsStatus', params: [id] });
     if (s.status >= 200 && s.status < 300) return s.receipts.flatMap((r) => r.logs);
-    if (s.status >= 400) throw new Error('The network rejected that step. Please try again.');
+    if (s.status >= 400) throw rejected();
     await wait(1000);
   }
   throw new Error('That is taking too long. Reload the page to check on it.');

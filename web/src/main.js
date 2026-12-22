@@ -2,7 +2,7 @@ import QRCode from 'qrcode';
 import { bytesToHex, encodeAbiParameters, keccak256, parseEventLogs } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { chainId, game, gameAbi, local, readGame, readToken, Status } from './chain.js';
-import { address, call, connect, gasPrice, giftFor, hasGas, kind, preloadSmart, send, stakeSetup, sweep } from './wallet.js';
+import { address, call, connect, gasPrice, giftFor, hasGas, kind, ownWallets, preloadSmart, send, stakeSetup, sweep } from './wallet.js';
 import { drop, load, save } from './store.js';
 import { scan } from './scan.js';
 
@@ -35,7 +35,7 @@ function show(...nodes) {
 }
 
 function working(text) {
-  return show(coin('$1', 'spin'), p(text, 'big'), p('This usually takes a few seconds. Keep this page open.', 'muted'));
+  return show(coin('$1', 'spin'), p(text, 'big'), p(kind() === 'own' ? 'Approve each step in your wallet. The first flip has up to three. Keep this page open.' : 'This usually takes a few seconds. Keep this page open.', 'muted'));
 }
 
 async function run(action) {
@@ -54,7 +54,7 @@ function walletBox() {
   const money = el('span', {}, '…');
   readToken('balanceOf', [me]).then((b) => { money.textContent = `$${(Number(b) / 1e6).toFixed(2)} play money`; }, () => {});
   return el('div', { className: 'wallet muted' },
-    el('div', { className: 'row' }, el('span', {}, kind() === 'smart' ? 'Smart Wallet' : 'Test wallet'), money),
+    el('div', { className: 'row' }, el('span', {}, { smart: 'Smart Wallet', own: 'Your wallet', test: 'Test wallet' }[kind()]), money),
     el('code', {}, me));
 }
 
@@ -83,7 +83,7 @@ const joinUrl = ({ id, inviteKey }) => `${location.origin}${location.pathname}#j
 
 async function resume() {
   if (!game) return show(h1('Not deployed yet'), p('The contract has no address yet. Run the deploy script first.'));
-  if (!local && kind() !== 'test') preloadSmart();
+  if (!local && (!kind() || kind() === 'smart')) preloadSmart();
   if (!address()) return welcome();
 
   const starter = load('starter');
@@ -102,16 +102,38 @@ async function resume() {
   home();
 }
 
+const pick = (which, id) => async () => {
+  await connect(which, id);
+  await resume();
+};
+
+async function ownWallet() {
+  const wallets = ownWallets();
+  if (wallets.length === 1) return pick('own', wallets[0].id)();
+  if (wallets.length) {
+    return show(h1('Which wallet?'), ...wallets.map((w) => button(w.name, '', pick('own', w.id))), button('Back', 'quiet', welcome));
+  }
+  const invite = load('invite');
+  const url = invite ? joinUrl({ id: invite.id, inviteKey: invite.key }) : location.origin + location.pathname;
+  const copy = button('Copy the link', 'primary', async () => {
+    await navigator.clipboard.writeText(url);
+    copy.textContent = 'Copied';
+  });
+  show(
+    h1('Open the game inside your wallet app'),
+    p('This browser has no wallet in it. Copy the link, open your wallet app, and paste it into the browser there. On a computer, use the browser that has your wallet extension.'),
+    copy,
+    button('Back', 'quiet', welcome),
+  );
+}
+
 function welcome() {
-  const pick = (which) => async () => {
-    await connect(which);
-    await resume();
-  };
   show(
     coin('$1'),
     h1(load('invite') ? 'You are invited to a coin flip' : 'Flip a coin for a dollar'),
     p('Two people put in $1 of play money each. One coin flip decides who takes the $2.'),
     button('Play with a test wallet', 'primary', pick('test')),
+    button('Use my own wallet', '', ownWallet),
     local ? null : button('Use Coinbase Smart Wallet', '', pick('smart')),
     p('The test wallet needs no sign-up. It lives in this browser and is only safe for play money.', 'muted'),
   );
@@ -124,6 +146,7 @@ function home() {
     button('Start a flip', 'primary', start),
     button('Scan a friend’s code', '', scanner),
     p('Start on one phone and scan with the other. The phone’s normal camera works too.', 'muted'),
+    button('Change wallet', 'quiet', welcome),
   );
 }
 
@@ -303,7 +326,7 @@ async function draw(match, m, late, clock) {
 
   drop('match');
   // Take back the test ETH if the friend did not need it.
-  if (match.inviteKey && kind() === 'test') sweep(match.inviteKey, address()).catch(() => {});
+  if (match.inviteKey && kind() !== 'smart') sweep(match.inviteKey, address()).catch(() => {});
   if (m.status === Status.Cancelled) {
     return show(h1('Flip cancelled'), p('Your $1 is back in your wallet.'), button('Done', 'primary', resume));
   }
