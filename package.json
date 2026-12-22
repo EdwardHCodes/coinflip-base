@@ -1,0 +1,28 @@
+{
+  "name": "coinflip-base",
+  "version": "0.1.0",
+  "description": "Two-player $1 coin flip on Base Sepolia. Testnet only.",
+  "scripts": {
+    "test": "node node_modules/@foundry-rs/forge/bin.mjs test",
+    "contracts": "node node_modules/@foundry-rs/forge/bin.mjs build && node scripts/abi.mjs",
+    "deploy": "npm run contracts && node scripts/deploy.mjs",
+    "dev": "vite",
+    "build": "vite build",
+    "e2e": "node e2e/two-phones.mjs"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@foundry-rs/anvil": "^1.7.1",
+    "@foundry-rs/forge": "^1.7.1",
+    "playwright-core": "^1.66.1",
+    "vite": "^8.4.5"
+  },
+  "dependencies": {
+    "@base-org/account": "^2.6.0",
+    "jsqr": "^1.4.0",
+    "qrcode": "^1.5.4",
+    "viem": "^2.58.15"
+  },
+  "private": true,
+  "type": "module"
+}
