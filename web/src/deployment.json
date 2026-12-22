@@ -1,1 +1,5 @@
-{ "chainId": 0, "token": "", "game": "" }
+{
+  "chainId": 84532,
+  "token": "0xdfb269223cd9a9c41cd8f6ff69505e8a09576dee",
+  "game": "0x77e1346c1d82590bb79bbaf87df14c6b93246c9c"
+}
